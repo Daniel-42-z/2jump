@@ -6,7 +6,9 @@ import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Char8 as ByteString
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Yaml as Yaml
 import Profile
@@ -111,6 +113,170 @@ main = defaultMain $ testGroup "Profile"
         assertBool "literal joined emoji" (Text.encodeUtf8 joinedEmoji `ByteString.isInfixOf` encoded)
         either (fail . Yaml.prettyPrintParseException) (@?= value) (Yaml.decodeEither' encoded)
     , testCase "default output path follows the input extension" outputPaths
+    , testCase "single-profile convertProfiles matches convertProfile" $ do
+        input <- decode baseProfile
+        expected <- decode expectedProfile
+        convertProfiles defaults (NamedProfile "Base" input :| []) @?= Right expected
+    , testCase "deriveProfileLabels disambiguates colliding basenames" $ do
+        deriveProfileLabels ("a/sub.yaml" :| ["b/sub.yaml", "c/other.yml", "d/sub.yaml"])
+            @?= ("sub" :| ["sub-2", "other", "sub-3"])
+        deriveProfileLabels ("a/sub.yaml" :| ["b/sub-2.yaml", "c/sub.yaml"])
+            @?= ("sub" :| ["sub-2", "sub-3"])
+    , testCase "multi-profile merge prefixes proxies, updates base groups, and routes per-config DNS" $ do
+        first <- decode
+            [ "mode: rule"
+            , "dns:"
+            , "  enable: true"
+            , "  default-nameserver: ['223.5.5.5']"
+            , "  nameserver: ['https://dns.first.example/dns-query']"
+            , "proxies:"
+            , "  - { name: '🇭🇰 HK 01', server: hk1.first.example, port: 443 }"
+            , "  - { name: 'Relay', server: 1.2.3.4, port: 443 }"
+            , "  - { name: 'Chained', server: chain.first.example, port: 443, dialer-proxy: 'Relay' }"
+            , "proxy-groups:"
+            , "  - { name: Main, type: select, proxies: [DIRECT, '🇭🇰 HK 01', Auto] }"
+            , "  - { name: Auto, type: url-test, proxies: ['🇭🇰 HK 01'] }"
+            , "rules: ['MATCH,Main']"
+            ]
+        second <- decode
+            [ "dns:"
+            , "  default-nameserver: ['223.5.5.5', '119.29.29.29']"
+            , "  proxy-server-nameserver: ['https://node.second.example/dns-query']"
+            , "  nameserver: ['https://general.second.example/dns-query']"
+            , "proxies:"
+            , "  - { name: '🇭🇰 HK 01', server: hk1.second.example, port: 443 }"
+            , "  - { name: 'IPv6Node', server: '2001:db8::1', port: 443 }"
+            , "proxy-groups:"
+            , "  - { name: IgnoredGroup, type: select, proxies: ['🇭🇰 HK 01'] }"
+            , "rules: ['MATCH,IgnoredGroup']"
+            ]
+        expected <- decode
+            [ "mode: rule"
+            , "dns:"
+            , "  enable: true"
+            , "  default-nameserver: ['223.5.5.5', '119.29.29.29']"
+            , "  nameserver: ['https://dns.first.example/dns-query']"
+            , "  proxy-server-nameserver: ['https://dns.first.example/dns-query']"
+            , "  proxy-server-nameserver-policy:"
+            , "    hk1.first.example: ['https://dns.first.example/dns-query']"
+            , "    chain.first.example: ['https://dns.first.example/dns-query']"
+            , "    hk1.second.example: ['https://node.second.example/dns-query']"
+            , "proxies:"
+            , "  - { name: '[First] 🇭🇰 HK 01', server: hk1.first.example, port: 443 }"
+            , "  - { name: '[First] Relay', server: 1.2.3.4, port: 443 }"
+            , "  - { name: '[First] Chained', server: chain.first.example, port: 443, dialer-proxy: '[First] Relay' }"
+            , "  - { name: '[Second] 🇭🇰 HK 01', server: hk1.second.example, port: 443 }"
+            , "  - { name: '[Second] IPv6Node', server: '2001:db8::1', port: 443 }"
+            , "  - { name: '[First] 🇭🇰 HK 01 [2-Jump]', server: hk1.first.example, port: 443, dialer-proxy: First-Jump }"
+            , "  - { name: '[First] Relay [2-Jump]', server: 1.2.3.4, port: 443, dialer-proxy: First-Jump }"
+            , "  - { name: '[Second] 🇭🇰 HK 01 [2-Jump]', server: hk1.second.example, port: 443, dialer-proxy: First-Jump }"
+            , "  - { name: '[Second] IPv6Node [2-Jump]', server: '2001:db8::1', port: 443, dialer-proxy: First-Jump }"
+            , "proxy-groups:"
+            , "  - name: 2-Jump"
+            , "    type: select"
+            , "    proxies:"
+            , "      - '[First] 🇭🇰 HK 01 [2-Jump]'"
+            , "      - '[First] Relay [2-Jump]'"
+            , "      - '[Second] 🇭🇰 HK 01 [2-Jump]'"
+            , "      - '[Second] IPv6Node [2-Jump]'"
+            , "  - name: First-Jump"
+            , "    type: select"
+            , "    proxies:"
+            , "      - DIRECT"
+            , "      - '[First] 🇭🇰 HK 01'"
+            , "      - '[First] Relay'"
+            , "      - '[Second] 🇭🇰 HK 01'"
+            , "      - '[Second] IPv6Node'"
+            , "  - { name: Main, type: select, proxies: ['2-Jump', DIRECT, '[First] 🇭🇰 HK 01', Auto] }"
+            , "  - { name: Auto, type: url-test, proxies: ['[First] 🇭🇰 HK 01'] }"
+            , "rules: ['MATCH,Main']"
+            ]
+        convertProfiles defaults (NamedProfile "First" first :| [NamedProfile "Second" second])
+            @?= Right expected
+    , testCase "multi-profile merge merges nameservers for shared server domains and handles missing dns" $ do
+        first <- decode
+            [ "proxies: [{ name: A, server: shared.example, port: 443 }]"
+            , "proxy-groups: [{ name: Main, type: select, proxies: [A] }]"
+            ]
+        second <- decode
+            [ "dns:"
+            , "  default-nameserver: ['8.8.8.8']"
+            , "  nameserver: ['https://dns2.example/dns-query']"
+            , "proxies: [{ name: B, server: shared.example, port: 443 }]"
+            ]
+        third <- decode
+            [ "dns:"
+            , "  nameserver: ['https://dns3.example/dns-query', 'https://dns2.example/dns-query']"
+            , "proxies: [{ name: C, server: SHARED.EXAMPLE., port: 443 }]"
+            ]
+        merged <- either fail pure $ convertProfiles defaults
+            (NamedProfile "One" first :| [NamedProfile "Two" second, NamedProfile "Three" third])
+        expectedDns <- decode
+            [ "enable: true"
+            , "default-nameserver: ['8.8.8.8']"
+            , "proxy-server-nameserver: ['8.8.8.8']"
+            , "proxy-server-nameserver-policy:"
+            , "  shared.example:"
+            , "    - 'https://dns2.example/dns-query'"
+            , "    - 'https://dns3.example/dns-query'"
+            ]
+        lookupKey "dns" merged @?= Just expectedDns
+    , testCase "multi-profile merge rejects duplicate proxy names within a single config" $ do
+        first <- decode
+            [ "proxies: [{ name: A, server: a.example }, { name: A, server: b.example }]"
+            , "proxy-groups: []"
+            ]
+        second <- decode ["proxies: [{ name: B, server: c.example }]"]
+        convertProfiles defaults (NamedProfile "One" first :| [NamedProfile "Two" second])
+            @?= Left "[One] duplicate proxy name: A"
+    , testCase "multi-profile merge works with custom rules" $ do
+        first <- decode
+            [ "proxies: [{ name: A, server: a.example }]"
+            , "proxy-groups: [{ name: Main, type: select, proxies: [A] }]"
+            , "rules: ['MATCH,Main']"
+            ]
+        second <- decode ["proxies: [{ name: B, server: b.example }]"]
+        let result = convertProfiles defaults (NamedProfile "One" first :| [NamedProfile "Two" second])
+                >>= mergeRules [["DOMAIN,example.org,2-Jump"]]
+        fmap (lookupKey "rules") result
+            @?= Right (Just (Array (foldMap pure [String "DOMAIN,example.org,2-Jump", String "MATCH,Main"])))
+    , testCase "mergeProfiles merges configs and rules without adding 2-jump" $ do
+        first <- decode
+            [ "dns:"
+            , "  enable: true"
+            , "  nameserver: ['https://dns1.example/dns-query']"
+            , "proxies: [{ name: A, server: a.example, port: 443 }]"
+            , "proxy-groups: [{ name: Main, type: select, proxies: [DIRECT, A] }]"
+            , "rules: ['MATCH,Main']"
+            ]
+        second <- decode
+            [ "dns:"
+            , "  nameserver: ['https://dns2.example/dns-query']"
+            , "proxies: [{ name: B, server: b.example, port: 443 }]"
+            ]
+        expected <- decode
+            [ "dns:"
+            , "  enable: true"
+            , "  nameserver: ['https://dns1.example/dns-query']"
+            , "  proxy-server-nameserver: ['https://dns1.example/dns-query']"
+            , "  proxy-server-nameserver-policy:"
+            , "    a.example: ['https://dns1.example/dns-query']"
+            , "    b.example: ['https://dns2.example/dns-query']"
+            , "proxies:"
+            , "  - { name: '[One] A', server: a.example, port: 443 }"
+            , "  - { name: '[Two] B', server: b.example, port: 443 }"
+            , "proxy-groups:"
+            , "  - { name: Main, type: select, proxies: [DIRECT, '[One] A'] }"
+            , "rules:"
+            , "  - 'DOMAIN,example.org,Main'"
+            , "  - 'MATCH,Main'"
+            ]
+        let merged = mergeProfiles (NamedProfile "One" first :| [NamedProfile "Two" second])
+                >>= mergeRules [["DOMAIN,example.org,Main"]]
+        merged @?= Right expected
+    , testCase "mergeProfiles leaves single profile unchanged before rule merging" $ do
+        input <- decode baseProfile
+        mergeProfiles (NamedProfile "Base" input :| []) @?= Right input
     ]
 
 defaults :: JumpOptions
@@ -128,8 +294,8 @@ convertGroups selection = do
         Just (Array members) -> String "2-Jump" `elem` members
         _ -> False
 
-decode :: [ByteString.ByteString] -> IO Value
-decode linesOfYaml = case Yaml.decodeEither' (ByteString.unlines linesOfYaml) of
+decode :: [Text] -> IO Value
+decode linesOfYaml = case Yaml.decodeEither' (Text.encodeUtf8 (Text.unlines linesOfYaml)) of
     Right value -> pure value
     Left err -> assertFailure (Yaml.prettyPrintParseException err) >> pure Null
 
@@ -143,8 +309,10 @@ outputPaths = do
     defaultOutputPath "profile" @?= "profile-2jump"
     defaultOutputPath ".profile" @?= ".profile-2jump"
     defaultOutputPath "profile." @?= "profile-2jump."
+    defaultMergedOutputPath "profiles/input.yml" @?= "profiles/input-merged.yml"
+    defaultMergedOutputPath "profile" @?= "profile-merged"
 
-baseProfile, expectedProfile :: [ByteString.ByteString]
+baseProfile, expectedProfile :: [Text]
 baseProfile =
     [ "proxies:"
     , "  - { name: A, server: example.org, port: 443 }"

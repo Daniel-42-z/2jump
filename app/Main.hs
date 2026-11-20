@@ -4,6 +4,9 @@ import Control.Exception (bracketOnError)
 import Data.Aeson (Value)
 import qualified Data.ByteString as ByteString
 import Data.List (isPrefixOf)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NonEmpty
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
 import qualified Data.Yaml as Yaml
 import Options.Applicative
@@ -17,9 +20,10 @@ import System.IO (hClose, openBinaryTempFile)
 import System.IO.Error (tryIOError)
 
 data Options = Options
-    { inputPath :: FilePath
+    { inputPaths :: NonEmpty FilePath
     , outputPath :: Maybe FilePath
     , jumpOptions :: JumpOptions
+    , noTwoJump :: Bool
     , rulePaths :: [FilePath]
     }
 
@@ -46,20 +50,24 @@ cli :: ParserInfo Options
 cli = info (optionsParser <**> helper)
     ( fullDesc
     <> header "make-2jump-profile — generate a two-hop Mihomo/Clash profile"
-    <> progDesc "Convert a local YAML profile and optionally prepend custom routing rules."
-    <> footer "Example: make-2jump-profile profile.yaml --rules custom-rules.yaml -o chained.yaml"
+    <> progDesc "Convert one or more local YAML profiles into a two-hop profile and optionally prepend custom routing rules."
+    <> footer "Example: make-2jump-profile base.yaml extra.yaml --rules custom-rules.yaml -o chained.yaml"
     )
 
 optionsParser :: Parser Options
 optionsParser = Options
-    <$> strArgument (metavar "INPUT" <> help "Input Mihomo/Clash YAML profile")
+    <$> ((:|)
+        <$> strArgument (metavar "INPUT" <> help "Base Mihomo/Clash YAML profile")
+        <*> many (strArgument (metavar "INPUT..." <> help "Additional YAML profiles to merge")))
     <*> optional (strOption (short 'o' <> long "output" <> metavar "FILE"
-        <> help "Output path (default: add -2jump before the input extension)"))
+        <> help "Output path (default: add -2jump before the first input's extension)"))
     <*> (JumpOptions
         <$> textOption "first-jump-name" "First-Jump" "Name of the first-hop select group"
         <*> textOption "second-jump-name" "2-Jump" "Name of the second-hop select group"
         <*> textOption "suffix" "[2-Jump]" "Suffix for duplicated proxy names"
         <*> groupSelectionParser)
+    <*> switch (long "no-2jump"
+        <> help "Disable 2-jump generation and only merge configs and rules (default output suffix: -merged)")
     <*> many (strOption (long "rules" <> metavar "FILE"
         <> help "Prepend routing rules from a YAML rules list (repeatable, in order)"))
 
@@ -81,16 +89,23 @@ groupSelectionParser = choose
 
 run :: Options -> IO ()
 run options = do
-    let input = inputPath options
-        output = maybe (defaultOutputPath input) id (outputPath options)
-    profile <- readYaml input
-    converted <- orDie input (convertProfile (jumpOptions options) profile)
+    let inputs@(baseInput :| _) = inputPaths options
+        defaultOut = if noTwoJump options
+            then defaultMergedOutputPath baseInput
+            else defaultOutputPath baseInput
+        output = fromMaybe defaultOut (outputPath options)
+        labels = deriveProfileLabels inputs
+    profiles <- traverse readNamedProfile (NonEmpty.zip labels inputs)
+    converted <- orDie baseInput $ if noTwoJump options
+        then mergeProfiles profiles
+        else convertProfiles (jumpOptions options) profiles
     customFiles <- traverse loadRules (rulePaths options)
-    merged <- orDie input (mergeRules customFiles converted)
+    merged <- orDie baseInput (mergeRules customFiles converted)
     result <- tryIOError (writeOutput output (encodeProfile merged))
     orDie output (either (Left . show) Right result)
-    putStrLn ("Wrote 2-jump profile to " ++ output)
+    putStrLn ((if noTwoJump options then "Wrote merged profile to " else "Wrote 2-jump profile to ") ++ output)
   where
+    readNamedProfile (label, path) = NamedProfile label <$> readYaml path
     loadRules path = readYaml path >>= orDie path . readCustomRules
 
 orDie :: FilePath -> Either String a -> IO a
