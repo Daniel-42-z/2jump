@@ -20,7 +20,7 @@ The base input needs a nonempty inline `proxies` list and a `proxy-groups` list.
 cabal run make-2jump-profile -- profile.yaml
 ```
 
-This writes `profile-2jump.yaml` next to the input. Import the generated file into Mihomo, choose `2-Jump` in a routing group, then use `First-Jump` and `2-Jump` to select the two hops. Output uses UTF-8. YAML comments are discarded, and formatting may change.
+This writes `profile-2jump.yaml` next to the input. Import the generated file into Mihomo, choose `2-Jump` or `First-Jump` in a routing group, then use `First-Jump` and `2-Jump` to select the hops. Output uses UTF-8. YAML comments are discarded, and formatting may change.
 
 ### Merge multiple configs
 
@@ -36,7 +36,7 @@ When merging multiple configs:
 - **Proxy labeling**: Every named proxy is prefixed with its source config filename stem (e.g., `[base] HK 01`, `[provider2] HK 01`) to avoid collisions and make source configs obvious in `First-Jump` and `2-Jump`. References in the base config's `proxy-groups` (and intra-config `dialer-proxy` references) are updated automatically. Colliding basenames across directories are disambiguated with `-2`, `-3`, etc.
 - **Per-config node DNS**: Each config's proxy server domains (excluding IPv4/IPv6 literals) are mapped in `dns.proxy-server-nameserver-policy` to that config's `dns.proxy-server-nameserver` (falling back to `dns.nameserver`). The generator also merges `dns.default-nameserver` from all configs and ensures `dns.proxy-server-nameserver` is non-empty so Mihomo activates `proxy-server-nameserver-policy`.
 
-By default, the generator adds `2-Jump` to the first eligible `select` group and to subsequent `select` groups whose names contain `ai`, ignoring case. Use `--all-select` to target every eligible `select` group, or `--groups` to target exact names. Quote names that contain spaces.
+By default, the generator adds `2-Jump` and `First-Jump` to the first eligible `select` group and to subsequent `select` groups whose names contain `ai`, ignoring case. Use `--all-select` to target every eligible `select` group, or `--groups` to target exact names. Quote names that contain spaces.
 
 ```sh
 cabal run make-2jump-profile -- profile.yaml --groups "Proxy" "AI Services" -o chained.yaml

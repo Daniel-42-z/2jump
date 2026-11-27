@@ -45,13 +45,31 @@ main = defaultMain $ testGroup "Profile"
                 , "proxy-groups" .=
                     [ select "Exit" ["東京 (chain)"]
                     , select "Entry" ["DIRECT", "東京"]
-                    , select "Main" ["Exit"]
+                    , select "Main" ["Exit", "Entry"]
                     ]
                 ]
         convertProfile (JumpOptions "Entry" "Exit" "(chain)" DefaultGroups) input @?= Right expected
     , testCase "conversion reuses generated proxies" $ do
         converted <- decode expectedProfile
         convertProfile defaults converted @?= Right converted
+    , testCase "conversion adds only missing jump group when one is already present" $ do
+        input <- decode
+            [ "proxies: [{ name: A, server: example.org, port: 443 }]"
+            , "proxy-groups:"
+            , "  - { name: Main, type: select, proxies: ['2-Jump', DIRECT, A] }"
+            , "  - { name: 'AI Services', type: select, proxies: ['First-Jump', A] }"
+            ]
+        expected <- decode
+            [ "proxies:"
+            , "  - { name: A, server: example.org, port: 443 }"
+            , "  - { name: 'A [2-Jump]', server: example.org, port: 443, dialer-proxy: First-Jump }"
+            , "proxy-groups:"
+            , "  - { name: '2-Jump', type: select, proxies: ['A [2-Jump]'] }"
+            , "  - { name: First-Jump, type: select, proxies: [DIRECT, A] }"
+            , "  - { name: Main, type: select, proxies: ['First-Jump', '2-Jump', DIRECT, A] }"
+            , "  - { name: 'AI Services', type: select, proxies: ['2-Jump', 'First-Jump', A] }"
+            ]
+        convertProfile defaults input @?= Right expected
     , testCase "conversion rejects conflicting generated proxies" $ do
         input <- decode ["proxies: [{name: A}, {name: 'A [2-Jump]', server: other}]", "proxy-groups: []"]
         convertProfile defaults input @?= Left "generated proxy name is already in use: A [2-Jump]"
@@ -187,7 +205,7 @@ main = defaultMain $ testGroup "Profile"
             , "      - '[First] Relay'"
             , "      - '[Second] 🇭🇰 HK 01'"
             , "      - '[Second] IPv6Node'"
-            , "  - { name: Main, type: select, proxies: ['2-Jump', DIRECT, '[First] 🇭🇰 HK 01', Auto] }"
+            , "  - { name: Main, type: select, proxies: ['2-Jump', 'First-Jump', DIRECT, '[First] 🇭🇰 HK 01', Auto] }"
             , "  - { name: Auto, type: url-test, proxies: ['[First] 🇭🇰 HK 01'] }"
             , "rules: ['MATCH,Main']"
             ]
@@ -291,7 +309,7 @@ convertGroups selection = do
         _ -> fail "converted profile lacks groups"
   where
     hasJump group = case lookupKey "proxies" group of
-        Just (Array members) -> String "2-Jump" `elem` members
+        Just (Array members) -> String "2-Jump" `elem` members && String "First-Jump" `elem` members
         _ -> False
 
 decode :: [Text] -> IO Value
@@ -337,8 +355,8 @@ expectedProfile =
     , "proxy-groups:"
     , "  - { name: '2-Jump', type: select, proxies: ['A [2-Jump]'] }"
     , "  - { name: First-Jump, type: select, proxies: [DIRECT, A] }"
-    , "  - { name: Main, type: select, proxies: ['2-Jump', DIRECT, A] }"
-    , "  - { name: 'AI Services', type: select, proxies: ['2-Jump', A] }"
+    , "  - { name: Main, type: select, proxies: ['2-Jump', 'First-Jump', DIRECT, A] }"
+    , "  - { name: 'AI Services', type: select, proxies: ['2-Jump', 'First-Jump', A] }"
     , "  - { name: Manual, type: select, proxies: [A] }"
     , "  - { name: Auto, type: url-test, proxies: [A] }"
     , "rules: ['MATCH,Main']"

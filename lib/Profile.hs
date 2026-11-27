@@ -121,7 +121,7 @@ convertProfile options value = do
                 ]
             , Set.notMember name groupNames
             ]
-        updatedGroups = updateGroups (groupSelection options) jumpNames secondJump groups
+        updatedGroups = updateGroups (groupSelection options) firstJump secondJump groups
     pure . Object
         $ KeyMap.insert "proxy-groups" (arrayOf (map Object (newGroups ++ updatedGroups)))
         $ KeyMap.insert "proxies" (arrayOf (map Object (proxies ++ catMaybes copies))) profile
@@ -147,11 +147,13 @@ copyProxy firstJump groupNames proxies (name, proxy)
         $ KeyMap.insert "name" (String name) proxy
     conflict = Left ("generated proxy name is already in use: " ++ Text.unpack name)
 
-updateGroups :: GroupSelection -> Set.Set Text -> Text -> [Object] -> [Object]
-updateGroups selection jumpNames secondJump groups =
-    [if index `Set.member` targets then prependJump group else group
+updateGroups :: GroupSelection -> Text -> Text -> [Object] -> [Object]
+updateGroups selection firstJump secondJump groups =
+    [if index `Set.member` targets then prependJumps group else group
     | (index, group) <- indexedGroups]
   where
+    jumpNames = Set.fromList [firstJump, secondJump]
+    jumpTargets = [secondJump, firstJump]
     indexedGroups = zip [(0 :: Int)..] groups
     candidates = [(index, group) | (index, group) <- indexedGroups
         , maybe True (`Set.notMember` jumpNames) (objectName group)]
@@ -166,11 +168,13 @@ updateGroups selection jumpNames secondJump groups =
             (firstIndex, _) : rest ->
                 firstIndex : [index | (index, group) <- rest, isAiGroup group]
     isAiGroup group = maybe False (Text.isInfixOf "ai" . Text.toLower) (objectName group)
-    prependJump group = case KeyMap.lookup "proxies" group of
-        Nothing -> KeyMap.insert "proxies" (arrayOf [String secondJump]) group
-        Just (Array members)
-            | String secondJump `notElem` members ->
-                KeyMap.insert "proxies" (Array (Vector.cons (String secondJump) members)) group
+    prependJumps group = case KeyMap.lookup "proxies" group of
+        Nothing -> KeyMap.insert "proxies" (arrayOf (map String jumpTargets)) group
+        Just (Array members) ->
+            let missing = [String name | name <- jumpTargets, String name `notElem` members]
+            in if null missing
+                then group
+                else KeyMap.insert "proxies" (Array (Vector.fromList missing <> members)) group
         _ -> group
 
 selectGroup :: Text -> [Text] -> Object
